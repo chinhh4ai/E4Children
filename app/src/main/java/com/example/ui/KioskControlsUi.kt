@@ -341,13 +341,27 @@ fun KioskControlTopStrip(
     }
 }
 
+private fun formatMinutesSeconds(totalSeconds: Long): String {
+    val safe = totalSeconds.coerceAtLeast(0L)
+    val mins = safe / 60L
+    val secs = safe % 60L
+    return "%02d:%02d".format(mins, secs)
+}
+
+private fun formatRemainingStudyLabel(remainingSeconds: Long): String {
+    val safe = remainingSeconds.coerceAtLeast(0L)
+    val minsCeil = (safe + 59L) / 60L
+    return "Học thêm ${minsCeil}p"
+}
+
 @Composable
 fun AllowedKioskAppsStrip(
     allowedApps: List<KioskAppInfo>,
+    feedbackMessage: String? = null,
     onLaunchApp: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    if (allowedApps.isEmpty()) return
+    if (allowedApps.isEmpty() && feedbackMessage.isNullOrBlank()) return
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -375,48 +389,88 @@ fun AllowedKioskAppsStrip(
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
-                    text = "Ứng dụng được phép (${allowedApps.size}/${KioskPrefs.MAX_ALLOWED_KIOSK_APPS})",
+                    text = "Ứng dụng thưởng (${allowedApps.size}/${KioskPrefs.MAX_ALLOWED_KIOSK_APPS}) • Học 60p → 5p/app",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
-                    color = DeepNavyText
+                    color = DeepNavyText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                items(
-                    items = allowedApps,
-                    key = { it.packageName }
-                ) { app ->
-                    Button(
-                        onClick = { onLaunchApp(app.packageName) },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = SkyBlueLight,
-                            contentColor = DeepNavyText
-                        ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("launch_allowed_app_${app.packageName}")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Apps,
-                            contentDescription = null,
-                            tint = SkyBlue,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = app.appName,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+            if (allowedApps.isNotEmpty()) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    items(
+                        items = allowedApps,
+                        key = { it.packageName }
+                    ) { app ->
+                        val unlocked = app.isUnlocked
+                        Button(
+                            onClick = { onLaunchApp(app.packageName) },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (unlocked) GrassGreenLight else Color(0xFFF1F5F9),
+                                contentColor = DeepNavyText
+                            ),
+                            border = BorderStroke(
+                                1.dp,
+                                if (unlocked) GrassGreen.copy(alpha = 0.6f) else Color(0xFFCBD5E1)
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("launch_allowed_app_${app.packageName}")
+                        ) {
+                            Icon(
+                                imageVector = if (unlocked) Icons.Default.Apps else Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = if (unlocked) GrassGreen else MutedSlateText,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Column {
+                                Text(
+                                    text = app.appName,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = DeepNavyText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (unlocked) {
+                                        "Còn ${formatMinutesSeconds(app.remainingRewardSeconds)}"
+                                    } else {
+                                        formatRemainingStudyLabel(app.remainingStudySeconds)
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (unlocked) GrassGreen else MutedSlateText,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
+                }
+            }
+
+            if (!feedbackMessage.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = SunnyYellowLight,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = feedbackMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = DeepNavyText,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
                 }
             }
         }
@@ -537,6 +591,7 @@ fun AdminControlPanelDialog(
     installedAppsProvider: () -> List<KioskAppInfo>,
     onAddAllowedApp: (String) -> Boolean,
     onRemoveAllowedApp: (String) -> Boolean,
+    onUnlockAllowedAppNow: (String) -> Unit,
     onDismiss: () -> Unit,
     onExitToOtherApps: () -> Unit,
     onResumeKioskMode: () -> Unit,
@@ -950,7 +1005,7 @@ fun AdminControlPanelDialog(
                         }
 
                         Text(
-                            text = "Chỉ tối đa ${KioskPrefs.MAX_ALLOWED_KIOSK_APPS} ứng dụng dưới đây được phép truy cập khi bật khóa Kiosk. Tất cả ứng dụng khác hoàn toàn bị chặn.",
+                            text = "Mỗi ứng dụng được phép dùng 5 phút sau khi bé học thực tế đủ 60 phút trong app (tối đa ${KioskPrefs.MAX_ALLOWED_KIOSK_APPS} app = 15 phút). Hết 5 phút tự động khóa lại và quay về trang học tập. Mọi ứng dụng khác đều bị chặn.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MutedSlateText
                         )
@@ -986,13 +1041,36 @@ fun AdminControlPanelDialog(
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
+                                            val studyMinutes = app.studySecondsCompleted / 60L
                                             Text(
-                                                text = app.packageName,
+                                                text = if (app.isUnlocked) {
+                                                    "Đã mở khóa • Còn ${formatMinutesSeconds(app.remainingRewardSeconds)}"
+                                                } else {
+                                                    "Đang khóa • Đã học $studyMinutes/60 phút"
+                                                },
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = MutedSlateText,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (app.isUnlocked) GrassGreen else MutedSlateText,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
+                                        }
+                                        if (!app.isUnlocked) {
+                                            TextButton(
+                                                onClick = {
+                                                    onUnlockAllowedAppNow(app.packageName)
+                                                    statusMessage = "✅ Đã mở khóa ngay 5 phút cho \"${app.appName}\"!"
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                modifier = Modifier.testTag("admin_unlock_allowed_app_${app.packageName}")
+                                            ) {
+                                                Text(
+                                                    text = "Mở 5p",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = SunshineOrange
+                                                )
+                                            }
                                         }
                                         IconButton(
                                             onClick = {

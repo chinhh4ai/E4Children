@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,7 +33,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.AppDatabase
 import com.example.data.VideoLessonRepository
 import com.example.kiosk.KioskManager
+import com.example.kiosk.KioskPrefs
+import com.example.kiosk.LaunchAllowedAppResult
 import com.example.kiosk.PowerLockResult
+import kotlinx.coroutines.delay
 import com.example.ui.AdminControlPanelDialog
 import com.example.ui.AdminPasswordDialog
 import com.example.ui.KidVideoPlayerScreen
@@ -107,6 +111,8 @@ fun KidEnglishVideoApp() {
     val kioskManager = remember(context) { KioskManager(context) }
     var kioskStatus by remember { mutableStateOf(kioskManager.getStatus()) }
     var allowedKioskApps by remember { mutableStateOf(kioskManager.getAllowedKioskAppInfos()) }
+    var allowedAppFeedbackMessage by remember { mutableStateOf<String?>(null) }
+    var isAppInForeground by remember { mutableStateOf(true) }
     var isBlackScreenSleepActive by rememberSaveable { mutableStateOf(false) }
     var showAdminPasswordDialog by remember { mutableStateOf(false) }
     var showAdminControlPanel by remember { mutableStateOf(false) }
@@ -144,18 +150,46 @@ fun KidEnglishVideoApp() {
 
     DisposableEffect(lifecycleOwner, activity) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                KioskManager.clearActiveAllowedApp()
-                if (activity != null) {
-                    kioskManager.applyKioskPoliciesIfPermitted(activity)
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    isAppInForeground = true
+                    if (activity != null) {
+                        kioskManager.onReturnedToLearningApp(activity)
+                    }
+                    KioskManager.consumeLastExpiredRewardBanner()?.let { expiredMsg ->
+                        allowedAppFeedbackMessage = expiredMsg
+                    }
+                    kioskStatus = kioskManager.getStatus()
+                    allowedKioskApps = kioskManager.getAllowedKioskAppInfos()
                 }
-                kioskStatus = kioskManager.getStatus()
-                allowedKioskApps = kioskManager.getAllowedKioskAppInfos()
+                Lifecycle.Event.ON_PAUSE -> {
+                    isAppInForeground = false
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    // Active foreground study tracker: accumulates 1 second per second ONLY while the learning
+    // app is actively open on screen (not sleeping, not paused, not inside a reward app).
+    LaunchedEffect(isAppInForeground, isBlackScreenSleepActive) {
+        while (isAppInForeground && !isBlackScreenSleepActive) {
+            delay(1000L)
+            if (isAppInForeground && !isBlackScreenSleepActive && !KioskManager.isInAllowedKioskApp()) {
+                KioskPrefs.recordActiveStudySeconds(context, 1L)
+                allowedKioskApps = kioskManager.getAllowedKioskAppInfos()
+            }
+        }
+    }
+
+    LaunchedEffect(allowedAppFeedbackMessage) {
+        if (!allowedAppFeedbackMessage.isNullOrBlank()) {
+            delay(5000L)
+            allowedAppFeedbackMessage = null
         }
     }
 
@@ -242,9 +276,23 @@ fun KidEnglishVideoApp() {
                         uiState = uiState,
                         kioskStatus = kioskStatus,
                         allowedKioskApps = allowedKioskApps,
+                        allowedAppFeedbackMessage = allowedAppFeedbackMessage,
                         onLaunchAllowedKioskApp = { packageName ->
                             if (activity != null) {
-                                kioskManager.launchAllowedKioskApp(activity, packageName)
+                                when (val res = kioskManager.launchAllowedKioskApp(activity, packageName)) {
+                                    LaunchAllowedAppResult.Launched -> {
+                                        allowedAppFeedbackMessage = null
+                                    }
+                                    is LaunchAllowedAppResult.LockedNeedsStudy -> {
+                                        val minsLeft = ((res.remainingStudySeconds + 59L) / 60L).coerceAtLeast(1L)
+                                        allowedAppFeedbackMessage =
+                                            "🔒 ${res.appName} đang khóa! Bé cần học thêm $minsLeft phút trong app để mở 5 phút nhé."
+                                    }
+                                    LaunchAllowedAppResult.NotAllowedOrNotInstalled -> {
+                                        allowedAppFeedbackMessage = "Ứng dụng này chưa được cài đặt hoặc không nằm trong danh sách cho phép."
+                                    }
+                                }
+                                allowedKioskApps = kioskManager.getAllowedKioskAppInfos()
                             }
                         },
                         onPowerOffAndLock = handlePowerOffAndLock,
@@ -301,6 +349,10 @@ fun KidEnglishVideoApp() {
                     kioskStatus = kioskManager.getStatus()
                 }
                 removed
+            },
+            onUnlockAllowedAppNow = { packageName ->
+                kioskManager.unlockAllowedAppRewardForAdmin(packageName)
+                allowedKioskApps = kioskManager.getAllowedKioskAppInfos()
             },
             onDismiss = {
                 showAdminControlPanel = false

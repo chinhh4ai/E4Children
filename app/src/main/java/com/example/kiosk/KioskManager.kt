@@ -2,6 +2,7 @@ package com.example.kiosk
 
 import android.app.Activity
 import android.app.ActivityManager
+import android.app.ActivityOptions
 import android.app.admin.DevicePolicyManager
 import android.app.role.RoleManager
 import android.content.ComponentName
@@ -14,11 +15,27 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import com.example.MainActivity
 
 data class KioskAppInfo(
     val packageName: String,
-    val appName: String
-)
+    val appName: String,
+    val studySecondsCompleted: Long = 0L,
+    val requiredStudySeconds: Long = KioskPrefs.REQUIRED_STUDY_SECONDS,
+    val remainingRewardSeconds: Long = 0L
+) {
+    val isUnlocked: Boolean
+        get() = remainingRewardSeconds > 0L
+
+    val remainingStudySeconds: Long
+        get() = (requiredStudySeconds - studySecondsCompleted).coerceAtLeast(0L)
+}
+
+sealed class LaunchAllowedAppResult {
+    data object Launched : LaunchAllowedAppResult()
+    data class LockedNeedsStudy(val remainingStudySeconds: Long, val appName: String) : LaunchAllowedAppResult()
+    data object NotAllowedOrNotInstalled : LaunchAllowedAppResult()
+}
 
 data class KioskStatus(
     val isDeviceOwner: Boolean,
@@ -53,11 +70,29 @@ class KioskManager(private val context: Context) {
     )
 
     companion object {
+        const val EXTRA_RETURNED_FROM_REWARD_TIMEOUT = "extra_returned_from_reward_timeout"
+
+        private val companionHandler = Handler(Looper.getMainLooper())
+
         @Volatile
         private var allowSystemDialogUntilUptimeMs: Long = 0L
 
         @Volatile
         private var activeAllowedAppPackage: String? = null
+
+        @Volatile
+        private var activeAllowedAppName: String = ""
+
+        @Volatile
+        private var activeSessionEndElapsedMs: Long = 0L
+
+        @Volatile
+        private var mainActivityTaskId: Int = -1
+
+        @Volatile
+        private var lastExpiredRewardBanner: String? = null
+
+        private var backupTimeoutRunnable: Runnable? = null
 
         fun allowSystemDialogTemporarily(durationMs: Long = 15_000L) {
             allowSystemDialogUntilUptimeMs = SystemClock.uptimeMillis() + durationMs
@@ -73,10 +108,69 @@ class KioskManager(private val context: Context) {
 
         fun clearActiveAllowedApp() {
             activeAllowedAppPackage = null
+            activeAllowedAppName = ""
+            activeSessionEndElapsedMs = 0L
+            backupTimeoutRunnable?.let { companionHandler.removeCallbacks(it) }
+            backupTimeoutRunnable = null
         }
 
         fun isInAllowedKioskApp(): Boolean {
             return activeAllowedAppPackage != null
+        }
+
+        fun consumeLastExpiredRewardBanner(): String? {
+            val msg = lastExpiredRewardBanner
+            lastExpiredRewardBanner = null
+            return msg
+        }
+
+        fun handleRewardSessionExpired(context: Context, expiredPackage: String, appName: String) {
+            val appCtx = context.applicationContext
+            KioskPrefs.updateRemainingRewardSeconds(appCtx, expiredPackage, 0L)
+            clearActiveAllowedApp()
+
+            val displayName = appName.ifBlank { expiredPackage }
+            lastExpiredRewardBanner = "Đã hết 5 phút dùng $displayName! Hãy học tiếp 60 phút để mở khóa lại nhé."
+
+            // 1. If Device Owner, immediately revoke expiredPackage from LockTask whitelist so Android
+            //    kicks the expired app out and locks strictly to the learning app.
+            try {
+                val dpm = appCtx.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+                val adminComp = ComponentName(appCtx, KioskDeviceAdminReceiver::class.java)
+                if (dpm != null && dpm.isDeviceOwnerApp(appCtx.packageName)) {
+                    dpm.setLockTaskPackages(adminComp, arrayOf(appCtx.packageName))
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        dpm.setLockTaskFeatures(adminComp, DevicePolicyManager.LOCK_TASK_FEATURE_NONE)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+
+            // 2. Pull MainActivity back to foreground immediately (with staggered retries)
+            val am = appCtx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val returnIntent = Intent(appCtx, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(EXTRA_RETURNED_FROM_REWARD_TIMEOUT, true)
+            }
+
+            val bringBack = Runnable {
+                try {
+                    if (mainActivityTaskId != -1) {
+                        am?.moveTaskToFront(mainActivityTaskId, ActivityManager.MOVE_TASK_WITH_HOME)
+                    }
+                } catch (_: Exception) {
+                }
+                try {
+                    appCtx.startActivity(returnIntent)
+                } catch (_: Exception) {
+                }
+            }
+
+            bringBack.run()
+            companionHandler.postDelayed(bringBack, 180L)
+            companionHandler.postDelayed(bringBack, 450L)
         }
     }
 
@@ -180,7 +274,8 @@ class KioskManager(private val context: Context) {
     }
 
     /**
-     * Resolves display names for the currently whitelisted Kiosk apps (max 3).
+     * Resolves display names + live 60-min study progress + 5-min reward balance
+     * for the currently whitelisted Kiosk apps (max 3).
      */
     @Suppress("DEPRECATION")
     fun getAllowedKioskAppInfos(): List<KioskAppInfo> {
@@ -196,37 +291,47 @@ class KioskManager(private val context: Context) {
             } catch (_: Exception) {
                 pkg
             }
-            KioskAppInfo(packageName = pkg, appName = label)
+            KioskAppInfo(
+                packageName = pkg,
+                appName = label,
+                studySecondsCompleted = KioskPrefs.getStudySecondsForApp(appContext, pkg),
+                requiredStudySeconds = KioskPrefs.REQUIRED_STUDY_SECONDS,
+                remainingRewardSeconds = KioskPrefs.getRemainingRewardSecondsForApp(appContext, pkg)
+            )
         }
     }
 
     fun addAllowedKioskApp(packageName: String): Boolean {
-        val added = KioskPrefs.addAllowedKioskPackage(appContext, packageName)
-        if (added) {
-            applyLockTaskWhitelistIfDeviceOwner()
-        }
-        return added
+        return KioskPrefs.addAllowedKioskPackage(appContext, packageName)
     }
 
     fun removeAllowedKioskApp(packageName: String): Boolean {
         val removed = KioskPrefs.removeAllowedKioskPackage(appContext, packageName)
         if (removed) {
             if (activeAllowedAppPackage == packageName) {
+                KioskRewardTimerService.stop(appContext)
                 clearActiveAllowedApp()
             }
-            applyLockTaskWhitelistIfDeviceOwner()
+            applyLockTaskWhitelistIfDeviceOwner(activeRewardPackage = activeAllowedAppPackage)
         }
         return removed
     }
 
-    private fun applyLockTaskWhitelistIfDeviceOwner() {
+    fun unlockAllowedAppRewardForAdmin(packageName: String) {
+        KioskPrefs.unlockAppRewardImmediately(appContext, packageName)
+    }
+
+    private fun applyLockTaskWhitelistIfDeviceOwner(activeRewardPackage: String? = null) {
         val policyManager = dpm ?: return
         if (!isDeviceOwner()) return
 
-        val allowedPackages = KioskPrefs.getAllowedKioskPackages(appContext)
+        // Only include an external reward app in LockTask packages while it is actively
+        // in an unlocked 5-minute session; otherwise lock strictly to our learning app.
         val lockTaskPackages = buildList {
             add(appContext.packageName)
-            addAll(allowedPackages)
+            if (!activeRewardPackage.isNullOrBlank()) {
+                add(activeRewardPackage)
+            }
         }.distinct().toTypedArray()
 
         try {
@@ -236,10 +341,9 @@ class KioskManager(private val context: Context) {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
-                // When external whitelisted apps are configured, enable ONLY the Home button
-                // (which routes straight back to KioskHomeActivity) while still blocking Recents,
-                // Notifications, Settings, and all non-whitelisted apps.
-                val features = if (allowedPackages.isNotEmpty()) {
+                // While inside an active 5-min reward app, enable ONLY the Home button
+                // (routes straight back to KioskHomeActivity); otherwise hide all system buttons.
+                val features = if (!activeRewardPackage.isNullOrBlank()) {
                     DevicePolicyManager.LOCK_TASK_FEATURE_HOME
                 } else {
                     DevicePolicyManager.LOCK_TASK_FEATURE_NONE
@@ -251,29 +355,100 @@ class KioskManager(private val context: Context) {
     }
 
     /**
-     * Launches one of the Admin-whitelisted apps while keeping Kiosk lock active.
-     * Any package not in the 3-app whitelist is strictly rejected.
+     * Called when MainActivity resumes: stops any running 5-min reward countdown (saving
+     * any unused seconds), re-locks Device Owner whitelist strictly to our learning app,
+     * and re-applies Kiosk policies.
      */
-    fun launchAllowedKioskApp(activity: Activity, packageName: String): Boolean {
-        val allowed = KioskPrefs.getAllowedKioskPackages(appContext)
-        if (packageName !in allowed) return false
+    fun onReturnedToLearningApp(activity: Activity) {
+        mainActivityTaskId = activity.taskId
 
-        val launchIntent = appContext.packageManager.getLaunchIntentForPackage(packageName)
-            ?: return false
-
-        if (isDeviceOwner() && !KioskPrefs.isKioskPausedByAdmin(appContext)) {
-            applyLockTaskWhitelistIfDeviceOwner()
+        val prevPkg = activeAllowedAppPackage
+        if (!prevPkg.isNullOrBlank()) {
+            val remainingMs = activeSessionEndElapsedMs - SystemClock.elapsedRealtime()
+            val remainingSec = ((remainingMs + 999L) / 1000L).coerceAtLeast(0L)
+            KioskPrefs.updateRemainingRewardSeconds(appContext, prevPkg, remainingSec)
+            KioskRewardTimerService.stop(appContext)
+            clearActiveAllowedApp()
         }
 
+        applyKioskPoliciesIfPermitted(activity)
+    }
+
+    /**
+     * Launches one of the Admin-whitelisted apps for up to 5 minutes (only if it has been
+     * unlocked by 60 minutes of active study).
+     * - On Device Owner: whitelists the app in LockTask and launches with setLockTaskEnabled(true)
+     *   (zero "unpin app" error, all other apps remain blocked at OS level).
+     * - On non-Device-Owner (Screen Pinning): releases Screen Pinning cleanly before launching so
+     *   Android does NOT show the "unpin app" blocker, then automatically returns to MainActivity
+     *   and re-locks Kiosk when the 5-minute countdown expires.
+     */
+    fun launchAllowedKioskApp(activity: Activity, packageName: String): LaunchAllowedAppResult {
+        val allowed = KioskPrefs.getAllowedKioskPackages(appContext)
+        if (packageName !in allowed) return LaunchAllowedAppResult.NotAllowedOrNotInstalled
+
+        val appInfo = getAllowedKioskAppInfos().firstOrNull { it.packageName == packageName }
+            ?: return LaunchAllowedAppResult.NotAllowedOrNotInstalled
+
+        if (!appInfo.isUnlocked) {
+            return LaunchAllowedAppResult.LockedNeedsStudy(
+                remainingStudySeconds = appInfo.remainingStudySeconds,
+                appName = appInfo.appName
+            )
+        }
+
+        val launchIntent = appContext.packageManager.getLaunchIntentForPackage(packageName)
+            ?: return LaunchAllowedAppResult.NotAllowedOrNotInstalled
+
+        val remainingSeconds = appInfo.remainingRewardSeconds
+        mainActivityTaskId = activity.taskId
         activeAllowedAppPackage = packageName
+        activeAllowedAppName = appInfo.appName
+        activeSessionEndElapsedMs = SystemClock.elapsedRealtime() + remainingSeconds * 1000L
         mainHandler.removeCallbacksAndMessages(null)
+
+        // Start 5-minute Foreground Service countdown + backup in-process timer
+        KioskRewardTimerService.start(appContext, packageName, appInfo.appName, remainingSeconds)
+        backupTimeoutRunnable?.let { companionHandler.removeCallbacks(it) }
+        val backup = Runnable {
+            if (activeAllowedAppPackage == packageName) {
+                KioskRewardTimerService.stop(appContext)
+                handleRewardSessionExpired(appContext, packageName, appInfo.appName)
+            }
+        }
+        backupTimeoutRunnable = backup
+        companionHandler.postDelayed(backup, remainingSeconds * 1000L + 500L)
+
         return try {
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            activity.startActivity(launchIntent)
-            true
+            if (isDeviceOwner()) {
+                applyLockTaskWhitelistIfDeviceOwner(activeRewardPackage = packageName)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val options = ActivityOptions.makeBasic().apply {
+                        setLockTaskEnabled(true)
+                    }
+                    activity.startActivity(launchIntent, options.toBundle())
+                } else {
+                    activity.startActivity(launchIntent)
+                }
+            } else {
+                // Non-Device-Owner Screen Pinning blocks launching other apps with an "unpin app" toast.
+                // Release Screen Pinning right before launching, while KioskHomeActivity + 5-min timer
+                // automatically pull the child back to the learning app when time is up.
+                if (isInLockTaskMode()) {
+                    try {
+                        activity.stopLockTask()
+                    } catch (_: Exception) {
+                    }
+                }
+                activity.startActivity(launchIntent)
+            }
+            LaunchAllowedAppResult.Launched
         } catch (_: Exception) {
+            KioskRewardTimerService.stop(appContext)
             clearActiveAllowedApp()
-            false
+            applyLockTaskWhitelistIfDeviceOwner(activeRewardPackage = null)
+            LaunchAllowedAppResult.NotAllowedOrNotInstalled
         }
     }
 

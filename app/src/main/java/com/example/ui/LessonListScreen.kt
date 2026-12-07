@@ -82,6 +82,7 @@ fun LessonListScreen(
     uiState: KidVideoUiState,
     kioskStatus: com.example.kiosk.KioskStatus,
     allowedKioskApps: List<com.example.kiosk.KioskAppInfo> = emptyList(),
+    allowedAppFeedbackMessage: String? = null,
     onLaunchAllowedKioskApp: (String) -> Unit = {},
     onPowerOffAndLock: () -> Unit,
     onOpenAdminAuth: () -> Unit,
@@ -131,6 +132,7 @@ fun LessonListScreen(
 
                         AllowedKioskAppsStrip(
                             allowedApps = allowedKioskApps,
+                            feedbackMessage = allowedAppFeedbackMessage,
                             onLaunchApp = onLaunchAllowedKioskApp
                         )
 
@@ -210,10 +212,11 @@ fun LessonListScreen(
                     }
 
                     // 0b. Whitelisted Kiosk Apps Strip (max 3 apps configured by Admin)
-                    if (allowedKioskApps.isNotEmpty()) {
+                    if (allowedKioskApps.isNotEmpty() || !allowedAppFeedbackMessage.isNullOrBlank()) {
                         item {
                             AllowedKioskAppsStrip(
                                 allowedApps = allowedKioskApps,
+                                feedbackMessage = allowedAppFeedbackMessage,
                                 onLaunchApp = onLaunchAllowedKioskApp
                             )
                         }
