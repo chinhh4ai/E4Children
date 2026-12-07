@@ -1681,13 +1681,21 @@ private fun injectAdFreeVideoPlayerScript(
                     }
                 }
 
-                // Helper to avoid hiding native/custom subtitle & caption nodes
+                // Helper to avoid hiding native/custom subtitle & caption nodes (excluding settings/menus/dialogs)
                 function isSubtitleNode(el) {
                     if (!el) return false;
                     var tag = (el.tagName || '').toUpperCase();
                     if (tag === 'TRACK') return true;
                     if (el.id === 'kid-live-subtitle-overlay') return true;
                     var sig = ((el.id || '') + ' ' + (typeof el.className === 'string' ? el.className : '')).toLowerCase();
+                    if (sig.indexOf('setting') !== -1 ||
+                        sig.indexOf('menu') !== -1 ||
+                        sig.indexOf('dialog') !== -1 ||
+                        sig.indexOf('modal') !== -1 ||
+                        sig.indexOf('control') !== -1 ||
+                        sig.indexOf('button') !== -1) {
+                        return false;
+                    }
                     return sig.indexOf('sub') !== -1 ||
                            sig.indexOf('caption') !== -1 ||
                            sig.indexOf('cue') !== -1 ||
@@ -1892,6 +1900,8 @@ private fun injectAdFreeVideoPlayerScript(
                 var enabled = !!window.kidEnglishSubtitlesEnabled;
                 var video = document.querySelector('video');
                 var hasNativeActiveCue = false;
+                var hasNativeTrackShowing = false;
+                var hasPlayerManagedCaptions = false;
 
                 if (video) {
                     // Mark <track> DOM tags
@@ -1929,6 +1939,7 @@ private fun injectAdFreeVideoPlayerScript(
                                     if (tracks[j].mode !== 'showing') {
                                         tracks[j].mode = 'showing';
                                     }
+                                    hasNativeTrackShowing = true;
                                     if (tracks[j].activeCues && tracks[j].activeCues.length > 0) {
                                         hasNativeActiveCue = true;
                                     }
@@ -1960,6 +1971,9 @@ private fun injectAdFreeVideoPlayerScript(
                                     pBest = ti;
                                 }
                             }
+                            if (pBest !== -1) {
+                                hasPlayerManagedCaptions = true;
+                            }
                             for (var tj = 0; tj < pTracks.length; tj++) {
                                 pTracks[tj].mode = (enabled && tj === pBest) ? 'showing' : 'disabled';
                             }
@@ -1976,6 +1990,7 @@ private fun injectAdFreeVideoPlayerScript(
                             if (!enabled) {
                                 if (jw.getCurrentCaptions() !== 0) jw.setCurrentCaptions(0);
                             } else if (capList.length > 1) {
+                                hasPlayerManagedCaptions = true;
                                 var jwIdx = 1;
                                 var jwBest = 0;
                                 for (var c = 1; c < capList.length; c++) {
@@ -1991,6 +2006,10 @@ private fun injectAdFreeVideoPlayerScript(
                             }
                         }
                     } catch (e) {}
+                }
+
+                if (document.querySelector('.vjs-text-track-display, .jw-captions, .plyr__captions')) {
+                    hasPlayerManagedCaptions = true;
                 }
 
                 // Plyr & custom web player CC/Subtitle toggle buttons (once per video source + target order)
@@ -2012,9 +2031,11 @@ private fun injectAdFreeVideoPlayerScript(
                         );
                         for (var cb = 0; cb < ccButtons.length; cb++) {
                             var btn = ccButtons[cb];
-                            if (btn.closest && btn.closest('[data-kid-episode-order]')) continue;
+                            if (btn.closest && btn.closest('[data-kid-episode-order], [class*="setting" i], [class*="menu" i], [role="dialog"], [role="menu"]')) continue;
                             var ariaPressed = btn.getAttribute('aria-pressed');
                             var cls = (typeof btn.className === 'string' ? btn.className : '').toLowerCase();
+                            var ariaLbl = (btn.getAttribute('aria-label') || btn.getAttribute('title') || '').toLowerCase();
+                            if (cls.indexOf('setting') !== -1 || ariaLbl.indexOf('setting') !== -1 || ariaLbl.indexOf('cài đặt') !== -1 || ariaLbl.indexOf('thiết lập') !== -1) continue;
                             var txt = (btn.innerText || btn.textContent || '').trim().toLowerCase();
                             var isOff = ariaPressed === 'false' || cls.indexOf('off') !== -1 || cls.indexOf('disabled') !== -1 ||
                                 txt.indexOf('bật phụ đề') !== -1 || txt === 'sub off';
@@ -2042,7 +2063,8 @@ private fun injectAdFreeVideoPlayerScript(
                     }
                 }
 
-                // Mirror live DOM subtitle box text (if webpage renders subtitles outside <video>) into #kid-live-subtitle-overlay
+                // Mirror live DOM subtitle box text ONLY when the player does not already manage/render
+                // captions natively (avoids scraping hidden caption-settings panels like "Màu phông chữ Trắng...")
                 var overlay = document.getElementById('kid-live-subtitle-overlay');
                 if (!overlay && video && video.parentElement) {
                     overlay = document.createElement('div');
@@ -2051,22 +2073,41 @@ private fun injectAdFreeVideoPlayerScript(
                 }
                 if (overlay) {
                     var mirroredText = '';
-                    if (enabled && !hasNativeActiveCue) {
+                    if (enabled && !hasNativeActiveCue && !hasNativeTrackShowing && !hasPlayerManagedCaptions) {
+                        var blockedContainerRe = /(setting|menu|control|button|btn|dialog|modal|panel|popup|popover|tooltip|toolbar|option|picker|config|icon|drawer)/i;
+                        var blockedTextRe = /(màu phông|phông chữ|độ mờ|kích cỡ|viền kí tự|edge color|màu nền|màu cửa sổ|thiết lập lại|font color|font size|font family|background color|window color|character edge|caption settings|đang tải|phụ đề|subtitle)/i;
+                        var blockedTags = {
+                            BUTTON: 1, SELECT: 1, OPTION: 1, INPUT: 1, LABEL: 1, TEXTAREA: 1,
+                            FORM: 1, FIELDSET: 1, DIALOG: 1, UL: 1, OL: 1, LI: 1, A: 1,
+                            NAV: 1, MENU: 1, SCRIPT: 1, STYLE: 1
+                        };
                         var domSubNodes = document.querySelectorAll(
                             '[id*="subtitle" i], [class*="subtitle" i], [id*="caption" i], [class*="caption" i]'
                         );
                         for (var ds = 0; ds < domSubNodes.length; ds++) {
                             var node = domSubNodes[ds];
                             if (node.id === 'kid-live-subtitle-overlay') continue;
+                            var nodeTag = (node.tagName || '').toUpperCase();
+                            if (blockedTags[nodeTag]) continue;
                             if (video && video.contains(node)) continue;
-                            if (node.closest && node.closest('[data-kid-episode-order]')) continue;
+                            if (node.closest && node.closest('[data-kid-episode-order], [hidden], [aria-hidden="true"], [role="dialog"], [role="menu"], [role="menubar"], [role="listbox"], form, fieldset, nav, .vjs-hidden, .jw-hidden, .vjs-text-track-settings, .vjs-control-bar, .jw-settings-menu, .jw-controls, .plyr__controls, .plyr__menu')) continue;
+
+                            var nodeSig = (node.id || '') + ' ' + (typeof node.className === 'string' ? node.className : '');
+                            if (blockedContainerRe.test(nodeSig)) continue;
+                            if (node.querySelector && node.querySelector('select, input, button, fieldset, option, form, [role="menuitem"], [role="menuitemradio"], [role="slider"]')) continue;
+
+                            if (window.getComputedStyle) {
+                                var cs = window.getComputedStyle(node);
+                                if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' || parseFloat(cs.opacity) === 0) {
+                                    continue;
+                                }
+                            }
                             var rect = node.getBoundingClientRect ? node.getBoundingClientRect() : null;
-                            if (rect && rect.height > 200) continue; // skip large transcript containers
-                            var subTxt = (node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim();
-                            if (subTxt.length >= 2 && subTxt.length <= 220 &&
-                                subTxt.toLowerCase().indexOf('đang tải') === -1 &&
-                                subTxt.toLowerCase().indexOf('phụ đề') === -1 &&
-                                subTxt.toLowerCase().indexOf('subtitle') === -1) {
+                            if (!rect || rect.width < 10 || rect.height < 8 || rect.height > 200) continue;
+
+                            // Use innerText only (never textContent) so hidden descendant UI/settings text is never leaked
+                            var subTxt = (node.innerText || '').replace(/\s+/g, ' ').trim();
+                            if (subTxt.length >= 2 && subTxt.length <= 220 && !blockedTextRe.test(subTxt)) {
                                 mirroredText = subTxt;
                                 break;
                             }
