@@ -1,0 +1,372 @@
+package com.example.kiosk
+
+import android.app.Activity
+import android.app.ActivityManager
+import android.app.admin.DevicePolicyManager
+import android.app.role.RoleManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
+
+data class KioskStatus(
+    val isDeviceOwner: Boolean,
+    val isAdminActive: Boolean,
+    val isInLockTaskMode: Boolean,
+    val isDefaultHomeLauncher: Boolean,
+    val isKioskPausedByAdmin: Boolean,
+    val isAutoLaunchOnBoot: Boolean,
+    val isUsingDefaultPassword: Boolean,
+    val adbSetDeviceOwnerCommand: String
+)
+
+enum class PowerLockResult {
+    LOCKED_AND_CLOSED,
+    NEEDS_ADMIN_PERMISSION
+}
+
+class KioskManager(private val context: Context) {
+
+    private val appContext = context.applicationContext
+    private val dpm: DevicePolicyManager? =
+        appContext.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+    private val activityManager: ActivityManager? =
+        appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    val adminComponent = ComponentName(appContext, KioskDeviceAdminReceiver::class.java)
+    private val kioskHomeComponent = ComponentName(
+        appContext.packageName,
+        "com.example.KioskHomeActivity"
+    )
+
+    companion object {
+        @Volatile
+        private var allowSystemDialogUntilUptimeMs: Long = 0L
+
+        fun allowSystemDialogTemporarily(durationMs: Long = 15_000L) {
+            allowSystemDialogUntilUptimeMs = SystemClock.uptimeMillis() + durationMs
+        }
+
+        fun clearSystemDialogAllowance() {
+            allowSystemDialogUntilUptimeMs = 0L
+        }
+
+        fun isTemporarilyAllowingSystemDialog(): Boolean {
+            return SystemClock.uptimeMillis() < allowSystemDialogUntilUptimeMs
+        }
+    }
+
+    fun isDeviceOwner(): Boolean {
+        return try {
+            dpm?.isDeviceOwnerApp(appContext.packageName) == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun isAdminActive(): Boolean {
+        return try {
+            dpm?.isAdminActive(adminComponent) == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun isInLockTaskMode(): Boolean {
+        return try {
+            val state = activityManager?.lockTaskModeState ?: ActivityManager.LOCK_TASK_MODE_NONE
+            state != ActivityManager.LOCK_TASK_MODE_NONE
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun isDefaultHomeLauncher(): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val roleManager = appContext.getSystemService(RoleManager::class.java)
+                if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_HOME)) {
+                    if (roleManager.isRoleHeld(RoleManager.ROLE_HOME)) return true
+                }
+            }
+            val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_HOME)
+            }
+            val resolveInfo = appContext.packageManager.resolveActivity(
+                homeIntent,
+                PackageManager.MATCH_DEFAULT_ONLY
+            )
+            resolveInfo?.activityInfo?.packageName == appContext.packageName
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun getStatus(): KioskStatus {
+        return KioskStatus(
+            isDeviceOwner = isDeviceOwner(),
+            isAdminActive = isAdminActive(),
+            isInLockTaskMode = isInLockTaskMode(),
+            isDefaultHomeLauncher = isDefaultHomeLauncher(),
+            isKioskPausedByAdmin = KioskPrefs.isKioskPausedByAdmin(appContext),
+            isAutoLaunchOnBoot = KioskPrefs.isAutoLaunchOnBootEnabled(appContext),
+            isUsingDefaultPassword = KioskPrefs.isUsingDefaultPassword(appContext),
+            adbSetDeviceOwnerCommand =
+                "adb shell dpm set-device-owner ${appContext.packageName}/${KioskDeviceAdminReceiver::class.java.name}"
+        )
+    }
+
+    /**
+     * Automatically configures Kiosk policies:
+     * 1. Enables KioskHomeActivity (`CATEGORY_HOME`) whenever Kiosk is NOT paused by Admin,
+     *    even on non-Device-Owner devices.
+     * 2. If Device Owner is active, whitelists LockTask package, hides system bars/home/recents,
+     *    disables keyguard, sets persistent preferred HOME activity, and enters Lock Task Mode.
+     */
+    fun applyKioskPoliciesIfPermitted(activity: Activity) {
+        val paused = KioskPrefs.isKioskPausedByAdmin(appContext)
+        if (paused) return
+
+        // Always keep KioskHomeActivity enabled while Kiosk mode is active
+        setKioskHomeComponentEnabled(true)
+
+        val policyManager = dpm ?: return
+        if (isDeviceOwner()) {
+            try {
+                policyManager.setLockTaskPackages(adminComponent, arrayOf(appContext.packageName))
+            } catch (_: Exception) {
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                try {
+                    policyManager.setLockTaskFeatures(
+                        adminComponent,
+                        DevicePolicyManager.LOCK_TASK_FEATURE_NONE
+                    )
+                } catch (_: Exception) {
+                }
+            }
+
+            try {
+                policyManager.setKeyguardDisabled(adminComponent, true)
+            } catch (_: Exception) {
+            }
+
+            enablePersistentKioskHome(policyManager)
+
+            if (!isInLockTaskMode()) {
+                try {
+                    activity.startLockTask()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    /**
+     * Trigger Android Screen Pinning / Lock Task manually (works on both Device Owner and non-Device-Owner).
+     */
+    fun startLockTaskPinning(activity: Activity) {
+        KioskPrefs.setKioskPausedByAdmin(appContext, false)
+        setKioskHomeComponentEnabled(true)
+        allowSystemDialogTemporarily(8_000L)
+        if (isDeviceOwner()) {
+            applyKioskPoliciesIfPermitted(activity)
+        } else if (!isInLockTaskMode()) {
+            try {
+                activity.startLockTask()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
+     * Called from MainActivity.onUserLeaveHint() / onPause() / onStop() when Kiosk Mode is active
+     * (not unlocked by Admin password). Immediately pulls MainActivity back to the foreground
+     * so pressing Home or Recent Apps cannot escape to other apps!
+     */
+    fun enforceKioskForegroundIfLocked(activity: Activity) {
+        if (KioskPrefs.isKioskPausedByAdmin(appContext)) return
+        if (isTemporarilyAllowingSystemDialog()) return
+        if (activity.isFinishing || activity.isDestroyed) return
+
+        val taskId = activity.taskId
+        val pullToFront = Runnable {
+            if (!KioskPrefs.isKioskPausedByAdmin(appContext) && !isTemporarilyAllowingSystemDialog()) {
+                try {
+                    activityManager?.moveTaskToFront(
+                        taskId,
+                        ActivityManager.MOVE_TASK_WITH_HOME
+                    )
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        // Execute immediately + at staggered intervals across the Home launcher animation window
+        pullToFront.run()
+        mainHandler.postDelayed(pullToFront, 50L)
+        mainHandler.postDelayed(pullToFront, 160L)
+        mainHandler.postDelayed(pullToFront, 320L)
+        mainHandler.postDelayed(pullToFront, 550L)
+    }
+
+    private fun setKioskHomeComponentEnabled(enabled: Boolean) {
+        try {
+            val newState = if (enabled) {
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            } else {
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            }
+            appContext.packageManager.setComponentEnabledSetting(
+                kioskHomeComponent,
+                newState,
+                PackageManager.DONT_KILL_APP
+            )
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun enablePersistentKioskHome(policyManager: DevicePolicyManager) {
+        setKioskHomeComponentEnabled(true)
+        try {
+            val filter = IntentFilter(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_HOME)
+                addCategory(Intent.CATEGORY_DEFAULT)
+            }
+            policyManager.addPersistentPreferredActivity(adminComponent, filter, kioskHomeComponent)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun disablePersistentKioskHome(policyManager: DevicePolicyManager?) {
+        try {
+            if (policyManager != null && isDeviceOwner()) {
+                policyManager.clearPackagePersistentPreferredActivities(
+                    adminComponent,
+                    appContext.packageName
+                )
+                policyManager.setKeyguardDisabled(adminComponent, false)
+            }
+        } catch (_: Exception) {
+        }
+        setKioskHomeComponentEnabled(false)
+    }
+
+    /**
+     * Allows parent/admin to temporarily exit Kiosk Mode after entering admin password
+     * so they can use other apps on the device.
+     */
+    fun exitKioskToOtherApps(activity: Activity) {
+        KioskPrefs.setKioskPausedByAdmin(appContext, true)
+        mainHandler.removeCallbacksAndMessages(null)
+        try {
+            activity.stopLockTask()
+        } catch (_: Exception) {
+        }
+        disablePersistentKioskHome(dpm)
+
+        try {
+            val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_HOME)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+            appContext.startActivity(homeIntent)
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Re-activates Kiosk Mode (enables Home lock + foreground guard + LockTask).
+     */
+    fun resumeKioskMode(activity: Activity) {
+        KioskPrefs.setKioskPausedByAdmin(appContext, false)
+        setKioskHomeComponentEnabled(true)
+        if (isDeviceOwner()) {
+            applyKioskPoliciesIfPermitted(activity)
+        } else if (!isInLockTaskMode()) {
+            allowSystemDialogTemporarily(8_000L)
+            try {
+                activity.startLockTask()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
+     * Locks the hardware screen via DevicePolicyManager.lockNow() while keeping MainActivity
+     * alive and ready above the lock screen so waking the device opens the learning app immediately.
+     */
+    fun hardwareLockScreen(activity: Activity): PowerLockResult {
+        val policyManager = dpm
+        if (policyManager == null || (!isDeviceOwner() && !isAdminActive())) {
+            return PowerLockResult.NEEDS_ADMIN_PERMISSION
+        }
+
+        if (isDeviceOwner()) {
+            try {
+                policyManager.setKeyguardDisabled(adminComponent, true)
+            } catch (_: Exception) {
+            }
+        }
+
+        return try {
+            policyManager.lockNow()
+            PowerLockResult.LOCKED_AND_CLOSED
+        } catch (_: Exception) {
+            PowerLockResult.NEEDS_ADMIN_PERMISSION
+        }
+    }
+
+    /**
+     * Removes Device Owner privileges (requires admin password in UI) so the app can be uninstalled
+     * or updated without needing a factory reset even when android:testOnly is not set.
+     */
+    @Suppress("DEPRECATION")
+    fun clearDeviceOwner(activity: Activity): Boolean {
+        val policyManager = dpm ?: return false
+        if (!isDeviceOwner()) return false
+
+        KioskPrefs.setKioskPausedByAdmin(appContext, true)
+        mainHandler.removeCallbacksAndMessages(null)
+        try {
+            activity.stopLockTask()
+        } catch (_: Exception) {
+        }
+        disablePersistentKioskHome(policyManager)
+
+        return try {
+            policyManager.clearDeviceOwnerApp(appContext.packageName)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun createActivateDeviceAdminIntent(): Intent {
+        return Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+            putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComponent)
+            putExtra(
+                DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                "Cấp quyền Quản trị thiết bị để khóa màn hình điện thoại ngay lập tức."
+            )
+        }
+    }
+
+    fun createRequestHomeRoleIntent(): Intent {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val roleManager = appContext.getSystemService(RoleManager::class.java)
+            if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_HOME)) {
+                return roleManager.createRequestRoleIntent(RoleManager.ROLE_HOME)
+            }
+        }
+        return Intent(Settings.ACTION_HOME_SETTINGS)
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "plasilk",
+  "description": "Ứng dụng học tiếng Anh cho trẻ em qua các video ngắn từ tienganhchotreem.com với quy tắc xem đủ 2 lần để mở khóa bài tiếp theo.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

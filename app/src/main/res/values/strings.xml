@@ -1,0 +1,26 @@
+<resources>
+    <string name="app_name">plasilk</string>
+    <string name="hero_title">Học Tiếng Anh Qua Video Ngắn</string>
+    <string name="hero_subtitle">Xem mỗi video 2 lần để nhận đủ 2 ngôi sao và mở khóa bài mới nhé!</string>
+    <string name="source_badge">Nguồn: tienganhchotreem.com</string>
+    <string name="rule_banner_title">Quy tắc 2 Ngôi Sao ⭐⭐</string>
+    <string name="rule_banner_desc">Bé phải xem mỗi video ít nhất 2 lần mới mở được video tiếp theo!</string>
+    <string name="sync_from_web">Cập nhật video từ web</string>
+    <string name="open_source_browser">Mở trang gốc</string>
+    <string name="watch_count_format">Đã xem: %1$d / %2$d lần</string>
+    <string name="locked_lesson_title">Chưa mở khóa</string>
+    <string name="locked_lesson_hint">Bé hãy xem bài trước đủ 2 lần để mở bài này nhé!</string>
+    <string name="unlocked_ready">Sẵn sàng xem!</string>
+    <string name="completed_badge">Đã hoàn thành 2 lần!</string>
+    <string name="watch_now">Xem ngay</string>
+    <string name="watch_again">Xem lần 2</string>
+    <string name="rewatch">Xem lại</string>
+    <string name="next_video_locked">Xem đủ 2 lần để mở bài tiếp (%1$d/2)</string>
+    <string name="next_video_unlocked">Sang Video Tiếp Theo ➔</string>
+    <string name="complete_one_watch">Đánh dấu đã xem xong 1 lần ⭐</string>
+    <string name="replay_video">Phát lại từ đầu</string>
+    <string name="back_to_list">Danh sách bài học</string>
+    <string name="filter_all">Tất cả</string>
+    <string name="progress_summary">Tiến độ của bé: %1$d/%2$d bài đã mở</string>
+    <string name="total_stars_earned">%1$d sao</string>
+</resources>

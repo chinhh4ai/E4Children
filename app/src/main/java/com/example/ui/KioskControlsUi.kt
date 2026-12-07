@@ -1,0 +1,929 @@
+package com.example.ui
+
+import android.app.Activity
+import android.os.SystemClock
+import android.view.WindowManager
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.example.kiosk.KioskPrefs
+import com.example.kiosk.KioskStatus
+import com.example.ui.theme.BerryPink
+import com.example.ui.theme.DeepNavyText
+import com.example.ui.theme.GrassGreen
+import com.example.ui.theme.GrassGreenLight
+import com.example.ui.theme.MutedSlateText
+import com.example.ui.theme.SkyBlue
+import com.example.ui.theme.SkyBlueLight
+import com.example.ui.theme.SunnyYellow
+import com.example.ui.theme.SunnyYellowLight
+import com.example.ui.theme.SunshineOrange
+import kotlinx.coroutines.delay
+
+/**
+ * Full-screen pitch-black standby overlay activated when pressing "Tắt & Khóa".
+ * - Turns screen completely black (#000000), hides system status/navigation bars, and lowers
+ *   window screenBrightness to 0.0f (minimum backlight).
+ * - Keeps the touch digitizer active so double-tapping anywhere on the screen ("Chạm 2 lần vào màn hình")
+ *   immediately wakes the screen back up into the learning app on 100% of phones, tablets, and emulators.
+ */
+@Composable
+fun KioskBlackScreenSleepOverlay(
+    onWakeUpByDoubleTap: () -> Unit
+) {
+    BackHandler(enabled = true) {
+        // Consume back press while screen is in sleep mode; double-tap to wake up.
+    }
+
+    val context = LocalContext.current
+    val view = LocalView.current
+    var lastTapUptimeMs by remember { mutableLongStateOf(0L) }
+    var showSingleTapHint by remember { mutableStateOf(false) }
+
+    LaunchedEffect(showSingleTapHint, lastTapUptimeMs) {
+        if (showSingleTapHint) {
+            delay(1800)
+            showSingleTapHint = false
+        }
+    }
+
+    DisposableEffect(Unit) {
+        val window = (context as? Activity)?.window
+        val insetsController = if (window != null) {
+            WindowCompat.getInsetsController(window, view)
+        } else null
+
+        val previousBrightness = window?.attributes?.screenBrightness
+            ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+
+        window?.let { win ->
+            val params = win.attributes
+            params.screenBrightness = 0.0f
+            win.attributes = params
+        }
+
+        insetsController?.apply {
+            hide(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+
+        onDispose {
+            window?.let { win ->
+                val params = win.attributes
+                params.screenBrightness = previousBrightness
+                win.attributes = params
+            }
+            insetsController?.show(
+                WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars()
+            )
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    val up = waitForUpOrCancellation()
+                    if (up != null) {
+                        val now = SystemClock.uptimeMillis()
+                        if (now - lastTapUptimeMs in 40L..550L) {
+                            lastTapUptimeMs = 0L
+                            showSingleTapHint = false
+                            onWakeUpByDoubleTap()
+                        } else {
+                            lastTapUptimeMs = now
+                            showSingleTapHint = true
+                        }
+                    }
+                }
+            }
+            .testTag("kiosk_black_screen_sleep_overlay"),
+        contentAlignment = Alignment.Center
+    ) {
+        AnimatedVisibility(
+            visible = showSingleTapHint,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(24.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.TouchApp,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.45f),
+                    modifier = Modifier.size(36.dp)
+                )
+                Text(
+                    text = "Chạm 2 lần liên tiếp vào màn hình để mở máy",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White.copy(alpha = 0.45f),
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun KioskControlTopStrip(
+    kioskStatus: KioskStatus,
+    onPowerOffAndLock: () -> Unit,
+    onOpenAdminAuth: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isLockedKiosk = !kioskStatus.isKioskPausedByAdmin
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = Color.White,
+        border = BorderStroke(
+            1.5.dp,
+            if (isLockedKiosk) GrassGreen.copy(alpha = 0.6f) else SkyBlue.copy(alpha = 0.5f)
+        ),
+        shadowElevation = 2.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("kiosk_control_strip")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = if (isLockedKiosk) GrassGreenLight else SunnyYellowLight
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isLockedKiosk) Icons.Default.Lock else Icons.Default.LockOpen,
+                            contentDescription = null,
+                            tint = if (isLockedKiosk) GrassGreen else SunshineOrange,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = when {
+                                kioskStatus.isKioskPausedByAdmin -> "Kiosk Tạm Dừng"
+                                kioskStatus.isDeviceOwner -> "Kiosk Device Owner"
+                                kioskStatus.isInLockTaskMode -> "Đang Khóa Kiosk"
+                                else -> "Đang Khóa Kiosk"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = DeepNavyText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = onPowerOffAndLock,
+                    shape = RoundedCornerShape(50),
+                    colors = ButtonDefaults.buttonColors(containerColor = BerryPink),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("kiosk_power_lock_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PowerSettingsNew,
+                        contentDescription = "Tắt ứng dụng và tắt màn hình (chạm 2 lần để mở lại)",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = "Tắt & Khóa",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onOpenAdminAuth,
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.5.dp, DeepNavyText.copy(alpha = 0.25f)),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("kiosk_admin_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AdminPanelSettings,
+                        contentDescription = "Quản trị và thoát Kiosk",
+                        tint = DeepNavyText,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Admin",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = DeepNavyText
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AdminPasswordDialog(
+    onDismiss: () -> Unit,
+    onAuthenticated: () -> Unit
+) {
+    val context = LocalContext.current
+    var passwordInput by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Default.LockOpen,
+                contentDescription = null,
+                tint = SunshineOrange,
+                modifier = Modifier.size(36.dp)
+            )
+        },
+        title = {
+            Text(
+                text = "Nhập Mật Khẩu Admin",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = DeepNavyText
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Cần mật khẩu Admin để thoát chế độ Kiosk sang ứng dụng khác hoặc quản lý Device Owner.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MutedSlateText
+                )
+
+                OutlinedTextField(
+                    value = passwordInput,
+                    onValueChange = {
+                        passwordInput = it
+                        errorMessage = null
+                    },
+                    label = { Text("Mật khẩu Admin") },
+                    singleLine = true,
+                    visualTransformation = if (passwordVisible) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    trailingIcon = {
+                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                            Icon(
+                                imageVector = if (passwordVisible) {
+                                    Icons.Default.VisibilityOff
+                                } else {
+                                    Icons.Default.Visibility
+                                },
+                                contentDescription = if (passwordVisible) "Ẩn mật khẩu" else "Hiện mật khẩu"
+                            )
+                        }
+                    },
+                    isError = errorMessage != null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_password_input")
+                )
+
+                if (errorMessage != null) {
+                    Text(
+                        text = errorMessage.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (KioskPrefs.verifyAdminPassword(context, passwordInput)) {
+                        onAuthenticated()
+                    } else {
+                        errorMessage = "Mật khẩu Admin chưa đúng!"
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = SunshineOrange),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("admin_password_confirm_button")
+            ) {
+                Text("Xác nhận")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
+                Text("Hủy")
+            }
+        }
+    )
+}
+
+@Composable
+fun AdminControlPanelDialog(
+    kioskStatus: KioskStatus,
+    onDismiss: () -> Unit,
+    onExitToOtherApps: () -> Unit,
+    onResumeKioskMode: () -> Unit,
+    onSetDefaultHomeLauncher: () -> Unit,
+    onPowerOffAndLock: () -> Unit,
+    onHardwareLockScreen: () -> Unit,
+    onActivateDeviceAdmin: () -> Unit,
+    onClearDeviceOwner: () -> Boolean,
+    onPasswordChanged: () -> Unit
+) {
+    val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
+
+    var showConfirmClearOwner by remember { mutableStateOf(false) }
+    var showChangePasswordSection by remember { mutableStateOf(false) }
+    var newPinInput by remember { mutableStateOf("") }
+    var confirmPinInput by remember { mutableStateOf("") }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Default.AdminPanelSettings,
+                contentDescription = null,
+                tint = SkyBlue,
+                modifier = Modifier.size(36.dp)
+            )
+        },
+        title = {
+            Text(
+                text = "Bảng Điều Khiển Admin",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = DeepNavyText
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Status summary box
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = SkyBlueLight,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        StatusLine(
+                            label = "Chặn thoát nút Home (Kiosk Guard)",
+                            active = !kioskStatus.isKioskPausedByAdmin,
+                            activeText = "Đang khóa chặt",
+                            inactiveText = "Đang tạm dừng"
+                        )
+                        StatusLine(
+                            label = "Màn hình chính mặc định (Home)",
+                            active = kioskStatus.isDefaultHomeLauncher || kioskStatus.isDeviceOwner,
+                            activeText = "Đã đặt mặc định",
+                            inactiveText = "Chưa đặt mặc định"
+                        )
+                        StatusLine(
+                            label = "Device Owner",
+                            active = kioskStatus.isDeviceOwner,
+                            activeText = "Đã kích hoạt",
+                            inactiveText = "Chưa kích hoạt"
+                        )
+                        StatusLine(
+                            label = "Lock Task Mode (Ghim app)",
+                            active = kioskStatus.isInLockTaskMode,
+                            activeText = "Đang ghim khóa",
+                            inactiveText = "Chưa ghim"
+                        )
+                    }
+                }
+
+                if (statusMessage != null) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = GrassGreenLight,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = statusMessage.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = DeepNavyText,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
+                // 1. Exit to use other apps
+                Button(
+                    onClick = {
+                        onDismiss()
+                        onExitToOtherApps()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SkyBlue),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("admin_exit_kiosk_button")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Thoát Kiosk để dùng app khác")
+                }
+
+                // 2. Resume Kiosk / Pinning
+                Button(
+                    onClick = {
+                        onResumeKioskMode()
+                        statusMessage = "Đã bật lại chế độ Khóa Kiosk học tập!"
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = GrassGreen),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("admin_resume_kiosk_button")
+                ) {
+                    Icon(Icons.Default.Lock, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Bật lại Khóa Kiosk & Ghim ứng dụng")
+                }
+
+                // 2b. Set as Default Home App (if not yet default Home launcher)
+                if (!kioskStatus.isDefaultHomeLauncher && !kioskStatus.isDeviceOwner) {
+                    OutlinedButton(
+                        onClick = onSetDefaultHomeLauncher,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("admin_set_default_home_button")
+                    ) {
+                        Icon(Icons.Default.Security, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Đặt làm Màn Hình Chính (Khóa nút Home)")
+                    }
+                }
+
+                // 3. Turn off screen standby (Double-tap to wake up)
+                Button(
+                    onClick = {
+                        onDismiss()
+                        onPowerOffAndLock()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = BerryPink),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("admin_power_lock_button")
+                ) {
+                    Icon(Icons.Default.PowerSettingsNew, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Tắt màn hình (Chạm 2 lần để mở lại)")
+                }
+
+                // 3b. Optional Hardware Lock (DevicePolicyManager.lockNow)
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onHardwareLockScreen()
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("admin_hardware_lock_button")
+                ) {
+                    Icon(Icons.Default.Lock, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Khóa cứng màn hình (Mở bằng nút nguồn)")
+                }
+
+                // 4. Device Admin activation if not yet active
+                if (!kioskStatus.isAdminActive && !kioskStatus.isDeviceOwner) {
+                    OutlinedButton(
+                        onClick = onActivateDeviceAdmin,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("admin_activate_device_admin_button")
+                    ) {
+                        Icon(Icons.Default.Security, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Cấp quyền Device Admin (Khóa màn hình)")
+                    }
+                }
+
+                // 5. Clear Device Owner so app can be uninstalled or updated cleanly without factory reset
+                if (kioskStatus.isDeviceOwner) {
+                    if (!showConfirmClearOwner) {
+                        OutlinedButton(
+                            onClick = { showConfirmClearOwner = true },
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error
+                            ),
+                            border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.error),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .testTag("admin_clear_device_owner_button")
+                        ) {
+                            Icon(Icons.Default.DeleteForever, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Gỡ quyền Device Owner (Để gỡ/cập nhật app)")
+                        }
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xFFFEE2E2),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Xác nhận gỡ Device Owner (clearDeviceOwnerApp)? Sau khi gỡ, bạn có thể gỡ hoặc cập nhật app bình thường mà không cần reset máy.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFF991B1B)
+                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { showConfirmClearOwner = false },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Hủy")
+                                    }
+                                    Button(
+                                        onClick = {
+                                            val cleared = onClearDeviceOwner()
+                                            showConfirmClearOwner = false
+                                            statusMessage = if (cleared) {
+                                                "✅ Đã gỡ quyền Device Owner thành công! Giờ có thể gỡ hoặc cập nhật app."
+                                            } else {
+                                                "Không thể gỡ Device Owner trên thiết bị này."
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = MaterialTheme.colorScheme.error
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("confirm_clear_device_owner_button")
+                                    ) {
+                                        Text("Gỡ ngay")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Helpful ADB command for provisioning Device Owner on a clean device
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = SunnyYellowLight,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Lệnh ADB bật Device Owner (Kiosk đầy đủ):",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = DeepNavyText
+                            )
+                            Text(
+                                text = kioskStatus.adbSetDeviceOwnerCommand,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                color = DeepNavyText
+                            )
+                            TextButton(
+                                onClick = {
+                                    clipboardManager.setText(AnnotatedString(kioskStatus.adbSetDeviceOwnerCommand))
+                                    statusMessage = "Đã sao chép lệnh ADB Device Owner!"
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.ContentCopy,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Sao chép lệnh ADB")
+                            }
+                        }
+                    }
+                }
+
+                // 6. Change Admin Password
+                OutlinedButton(
+                    onClick = { showChangePasswordSection = !showChangePasswordSection },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                ) {
+                    Icon(Icons.Default.Key, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Đổi mật khẩu Admin")
+                }
+
+                AnimatedVisibility(visible = showChangePasswordSection) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFFF8FAFC), RoundedCornerShape(12.dp))
+                            .padding(10.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = newPinInput,
+                            onValueChange = { newPinInput = it },
+                            label = { Text("Mật khẩu mới (>= 4 ký tự)") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = confirmPinInput,
+                            onValueChange = { confirmPinInput = it },
+                            label = { Text("Nhập lại mật khẩu mới") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = {
+                                when {
+                                    newPinInput.trim().length < 4 -> {
+                                        statusMessage = "Mật khẩu mới cần ít nhất 4 ký tự."
+                                    }
+                                    newPinInput.trim() != confirmPinInput.trim() -> {
+                                        statusMessage = "Mật khẩu nhập lại chưa khớp."
+                                    }
+                                    else -> {
+                                        KioskPrefs.updateAdminPassword(context, newPinInput)
+                                        newPinInput = ""
+                                        confirmPinInput = ""
+                                        showChangePasswordSection = false
+                                        statusMessage = "✅ Đã cập nhật mật khẩu Admin mới!"
+                                        onPasswordChanged()
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = SunshineOrange),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Lưu mật khẩu mới")
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
+                Text("Đóng")
+            }
+        }
+    )
+}
+
+@Composable
+fun NeedsDeviceAdminDialog(
+    onDismiss: () -> Unit,
+    onRequestDeviceAdmin: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .background(SunnyYellowLight, RoundedCornerShape(50)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PowerSettingsNew,
+                    contentDescription = null,
+                    tint = BerryPink,
+                    modifier = Modifier.size(30.dp)
+                )
+            }
+        },
+        title = {
+            Text(
+                text = "Cấp quyền Khóa Màn Hình",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = DeepNavyText
+            )
+        },
+        text = {
+            Text(
+                text = "Để khóa cứng phần cứng màn hình điện thoại, vui lòng bật quyền Quản trị thiết bị (hoặc kích hoạt Device Owner).",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MutedSlateText
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onRequestDeviceAdmin,
+                colors = ButtonDefaults.buttonColors(containerColor = SunshineOrange),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("grant_device_admin_button")
+            ) {
+                Text("Cấp quyền ngay")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
+                Text("Để sau")
+            }
+        }
+    )
+}
+
+@Composable
+private fun StatusLine(
+    label: String,
+    active: Boolean,
+    activeText: String,
+    inactiveText: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = DeepNavyText,
+            fontWeight = FontWeight.SemiBold
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = if (active) Icons.Default.CheckCircle else Icons.Default.Lock,
+                contentDescription = null,
+                tint = if (active) GrassGreen else SunnyYellow,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = if (active) activeText else inactiveText,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = if (active) GrassGreen else MutedSlateText
+            )
+        }
+    }
+}
