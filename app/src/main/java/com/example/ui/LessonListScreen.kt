@@ -132,6 +132,8 @@ fun LessonListScreen(
 
                         AllowedKioskAppsStrip(
                             allowedApps = allowedKioskApps,
+                            requiredStudyMinutes = kioskStatus.requiredStudyMinutes,
+                            rewardAppMinutes = kioskStatus.rewardAppMinutes,
                             feedbackMessage = allowedAppFeedbackMessage,
                             onLaunchApp = onLaunchAllowedKioskApp
                         )
@@ -216,6 +218,8 @@ fun LessonListScreen(
                         item {
                             AllowedKioskAppsStrip(
                                 allowedApps = allowedKioskApps,
+                                requiredStudyMinutes = kioskStatus.requiredStudyMinutes,
+                                rewardAppMinutes = kioskStatus.rewardAppMinutes,
                                 feedbackMessage = allowedAppFeedbackMessage,
                                 onLaunchApp = onLaunchAllowedKioskApp
                             )

@@ -46,7 +46,9 @@ data class KioskStatus(
     val isAutoLaunchOnBoot: Boolean,
     val isUsingDefaultPassword: Boolean,
     val adbSetDeviceOwnerCommand: String,
-    val allowedKioskPackages: List<String> = emptyList()
+    val allowedKioskPackages: List<String> = emptyList(),
+    val requiredStudyMinutes: Int = KioskPrefs.DEFAULT_REQUIRED_STUDY_MINUTES,
+    val rewardAppMinutes: Int = KioskPrefs.DEFAULT_REWARD_APP_MINUTES
 )
 
 enum class PowerLockResult {
@@ -130,7 +132,9 @@ class KioskManager(private val context: Context) {
             clearActiveAllowedApp()
 
             val displayName = appName.ifBlank { expiredPackage }
-            lastExpiredRewardBanner = "Đã hết 5 phút dùng $displayName! Hãy học tiếp 60 phút để mở khóa lại nhé."
+            val rewardMin = KioskPrefs.getRewardAppMinutes(appCtx)
+            val studyMin = KioskPrefs.getRequiredStudyMinutes(appCtx)
+            lastExpiredRewardBanner = "Đã hết $rewardMin phút dùng $displayName! Hãy học tiếp $studyMin phút để mở khóa lại nhé."
 
             // 1. If Device Owner, immediately revoke expiredPackage from LockTask whitelist so Android
             //    kicks the expired app out and locks strictly to the learning app.
@@ -231,7 +235,9 @@ class KioskManager(private val context: Context) {
             isUsingDefaultPassword = KioskPrefs.isUsingDefaultPassword(appContext),
             adbSetDeviceOwnerCommand =
                 "adb shell dpm set-device-owner ${appContext.packageName}/${KioskDeviceAdminReceiver::class.java.name}",
-            allowedKioskPackages = KioskPrefs.getAllowedKioskPackages(appContext)
+            allowedKioskPackages = KioskPrefs.getAllowedKioskPackages(appContext),
+            requiredStudyMinutes = KioskPrefs.getRequiredStudyMinutes(appContext),
+            rewardAppMinutes = KioskPrefs.getRewardAppMinutes(appContext)
         )
     }
 
@@ -295,10 +301,14 @@ class KioskManager(private val context: Context) {
                 packageName = pkg,
                 appName = label,
                 studySecondsCompleted = KioskPrefs.getStudySecondsForApp(appContext, pkg),
-                requiredStudySeconds = KioskPrefs.REQUIRED_STUDY_SECONDS,
+                requiredStudySeconds = KioskPrefs.getRequiredStudySeconds(appContext),
                 remainingRewardSeconds = KioskPrefs.getRemainingRewardSecondsForApp(appContext, pkg)
             )
         }
+    }
+
+    fun updateKioskRewardConfig(studyMinutes: Int, rewardMinutes: Int) {
+        KioskPrefs.updateKioskRewardConfig(appContext, studyMinutes, rewardMinutes)
     }
 
     fun addAllowedKioskApp(packageName: String): Boolean {

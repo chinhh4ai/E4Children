@@ -286,7 +286,7 @@ fun KidEnglishVideoApp() {
                                     is LaunchAllowedAppResult.LockedNeedsStudy -> {
                                         val minsLeft = ((res.remainingStudySeconds + 59L) / 60L).coerceAtLeast(1L)
                                         allowedAppFeedbackMessage =
-                                            "🔒 ${res.appName} đang khóa! Bé cần học thêm $minsLeft phút trong app để mở 5 phút nhé."
+                                            "🔒 ${res.appName} đang khóa! Bé cần học thêm $minsLeft phút trong app để mở ${kioskStatus.rewardAppMinutes} phút nhé."
                                     }
                                     LaunchAllowedAppResult.NotAllowedOrNotInstalled -> {
                                         allowedAppFeedbackMessage = "Ứng dụng này chưa được cài đặt hoặc không nằm trong danh sách cho phép."
@@ -352,6 +352,11 @@ fun KidEnglishVideoApp() {
             },
             onUnlockAllowedAppNow = { packageName ->
                 kioskManager.unlockAllowedAppRewardForAdmin(packageName)
+                allowedKioskApps = kioskManager.getAllowedKioskAppInfos()
+            },
+            onUpdateRewardTimeConfig = { studyMinutes, rewardMinutes ->
+                kioskManager.updateKioskRewardConfig(studyMinutes, rewardMinutes)
+                kioskStatus = kioskManager.getStatus()
                 allowedKioskApps = kioskManager.getAllowedKioskAppInfos()
             },
             onDismiss = {

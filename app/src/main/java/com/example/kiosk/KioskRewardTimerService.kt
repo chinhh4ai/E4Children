@@ -151,7 +151,7 @@ class KioskRewardTimerService : Service() {
                 "Hết giờ dùng ứng dụng thưởng",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Tự động quay về trang học tập khi hết 5 phút"
+                description = "Tự động quay về trang học tập khi hết thời gian dùng ứng dụng thưởng"
             }
             nm.createNotificationChannel(expiredChannel)
         }
@@ -196,10 +196,12 @@ class KioskRewardTimerService : Service() {
         try {
             val nm = getSystemService(NotificationManager::class.java) ?: return
             val returnPi = buildReturnPendingIntent()
+            val rewardMin = KioskPrefs.getRewardAppMinutes(applicationContext)
+            val studyMin = KioskPrefs.getRequiredStudyMinutes(applicationContext)
             val notif = NotificationCompat.Builder(this, CHANNEL_ID_EXPIRED)
                 .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle("Đã hết 5 phút dùng $appName!")
-                .setContentText("Quay lại trang học tập. Học tiếp 60 phút để mở khóa lại nhé.")
+                .setContentTitle("Đã hết $rewardMin phút dùng $appName!")
+                .setContentText("Quay lại trang học tập. Học tiếp $studyMin phút để mở khóa lại nhé.")
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_ALARM)
                 .setAutoCancel(true)

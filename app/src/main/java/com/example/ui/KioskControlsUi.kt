@@ -357,6 +357,8 @@ private fun formatRemainingStudyLabel(remainingSeconds: Long): String {
 @Composable
 fun AllowedKioskAppsStrip(
     allowedApps: List<KioskAppInfo>,
+    requiredStudyMinutes: Int = KioskPrefs.DEFAULT_REQUIRED_STUDY_MINUTES,
+    rewardAppMinutes: Int = KioskPrefs.DEFAULT_REWARD_APP_MINUTES,
     feedbackMessage: String? = null,
     onLaunchApp: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -389,7 +391,7 @@ fun AllowedKioskAppsStrip(
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
-                    text = "Ứng dụng thưởng (${allowedApps.size}/${KioskPrefs.MAX_ALLOWED_KIOSK_APPS}) • Học 60p → 5p/app",
+                    text = "Ứng dụng thưởng (${allowedApps.size}/${KioskPrefs.MAX_ALLOWED_KIOSK_APPS}) • Học ${requiredStudyMinutes}p → ${rewardAppMinutes}p/app",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = DeepNavyText,
@@ -592,6 +594,7 @@ fun AdminControlPanelDialog(
     onAddAllowedApp: (String) -> Boolean,
     onRemoveAllowedApp: (String) -> Boolean,
     onUnlockAllowedAppNow: (String) -> Unit,
+    onUpdateRewardTimeConfig: (studyMinutes: Int, rewardMinutes: Int) -> Unit,
     onDismiss: () -> Unit,
     onExitToOtherApps: () -> Unit,
     onResumeKioskMode: () -> Unit,
@@ -610,6 +613,12 @@ fun AdminControlPanelDialog(
     var showAppPickerDialog by remember { mutableStateOf(false) }
     var newPinInput by remember { mutableStateOf("") }
     var confirmPinInput by remember { mutableStateOf("") }
+    var studyMinutesInput by remember(kioskStatus.requiredStudyMinutes) {
+        mutableStateOf(kioskStatus.requiredStudyMinutes.toString())
+    }
+    var rewardMinutesInput by remember(kioskStatus.rewardAppMinutes) {
+        mutableStateOf(kioskStatus.rewardAppMinutes.toString())
+    }
     var statusMessage by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
@@ -1004,11 +1013,87 @@ fun AdminControlPanelDialog(
                             )
                         }
 
+                        val totalMaxRewardMinutes = kioskStatus.rewardAppMinutes * KioskPrefs.MAX_ALLOWED_KIOSK_APPS
                         Text(
-                            text = "Mỗi ứng dụng được phép dùng 5 phút sau khi bé học thực tế đủ 60 phút trong app (tối đa ${KioskPrefs.MAX_ALLOWED_KIOSK_APPS} app = 15 phút). Hết 5 phút tự động khóa lại và quay về trang học tập. Mọi ứng dụng khác đều bị chặn.",
+                            text = "Mỗi ứng dụng được phép dùng ${kioskStatus.rewardAppMinutes} phút sau khi bé học thực tế đủ ${kioskStatus.requiredStudyMinutes} phút trong app (tối đa ${KioskPrefs.MAX_ALLOWED_KIOSK_APPS} app = $totalMaxRewardMinutes phút). Hết giờ tự động khóa lại và quay về trang học tập. Mọi ứng dụng khác đều bị chặn.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MutedSlateText
                         )
+
+                        // Customizable Study Time & Reward App Duration Config
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color.White,
+                            border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Tùy chỉnh thời gian học & mở app",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = DeepNavyText
+                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    OutlinedTextField(
+                                        value = studyMinutesInput,
+                                        onValueChange = { raw ->
+                                            studyMinutesInput = raw.filter { it.isDigit() }.take(3)
+                                        },
+                                        label = { Text("Học (phút)", fontSize = 11.sp) },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("admin_study_minutes_input")
+                                    )
+                                    OutlinedTextField(
+                                        value = rewardMinutesInput,
+                                        onValueChange = { raw ->
+                                            rewardMinutesInput = raw.filter { it.isDigit() }.take(3)
+                                        },
+                                        label = { Text("Mở app (phút)", fontSize = 11.sp) },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("admin_reward_minutes_input")
+                                    )
+                                }
+                                Button(
+                                    onClick = {
+                                        val studyMin = studyMinutesInput.toIntOrNull()
+                                        val rewardMin = rewardMinutesInput.toIntOrNull()
+                                        when {
+                                            studyMin == null || studyMin !in KioskPrefs.MIN_CONFIG_MINUTES..KioskPrefs.MAX_STUDY_CONFIG_MINUTES -> {
+                                                statusMessage = "Thời gian học cần từ ${KioskPrefs.MIN_CONFIG_MINUTES} đến ${KioskPrefs.MAX_STUDY_CONFIG_MINUTES} phút."
+                                            }
+                                            rewardMin == null || rewardMin !in KioskPrefs.MIN_CONFIG_MINUTES..KioskPrefs.MAX_REWARD_CONFIG_MINUTES -> {
+                                                statusMessage = "Thời gian mở app cần từ ${KioskPrefs.MIN_CONFIG_MINUTES} đến ${KioskPrefs.MAX_REWARD_CONFIG_MINUTES} phút."
+                                            }
+                                            else -> {
+                                                onUpdateRewardTimeConfig(studyMin, rewardMin)
+                                                statusMessage = "✅ Đã lưu cấu hình: Học $studyMin phút → Mở mỗi app $rewardMin phút!"
+                                            }
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = GrassGreen),
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("admin_save_reward_time_config_button")
+                                ) {
+                                    Text("Lưu cấu hình thời gian")
+                                }
+                            }
+                        }
 
                         if (allowedApps.isEmpty()) {
                             Text(
@@ -1046,7 +1131,7 @@ fun AdminControlPanelDialog(
                                                 text = if (app.isUnlocked) {
                                                     "Đã mở khóa • Còn ${formatMinutesSeconds(app.remainingRewardSeconds)}"
                                                 } else {
-                                                    "Đang khóa • Đã học $studyMinutes/60 phút"
+                                                    "Đang khóa • Đã học $studyMinutes/${kioskStatus.requiredStudyMinutes} phút"
                                                 },
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.SemiBold,
@@ -1059,13 +1144,13 @@ fun AdminControlPanelDialog(
                                             TextButton(
                                                 onClick = {
                                                     onUnlockAllowedAppNow(app.packageName)
-                                                    statusMessage = "✅ Đã mở khóa ngay 5 phút cho \"${app.appName}\"!"
+                                                    statusMessage = "✅ Đã mở khóa ngay ${kioskStatus.rewardAppMinutes} phút cho \"${app.appName}\"!"
                                                 },
                                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                                 modifier = Modifier.testTag("admin_unlock_allowed_app_${app.packageName}")
                                             ) {
                                                 Text(
-                                                    text = "Mở 5p",
+                                                    text = "Mở ${kioskStatus.rewardAppMinutes}p",
                                                     fontSize = 11.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     color = SunshineOrange
