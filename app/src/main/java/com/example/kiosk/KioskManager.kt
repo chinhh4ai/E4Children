@@ -15,6 +15,11 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 
+data class KioskAppInfo(
+    val packageName: String,
+    val appName: String
+)
+
 data class KioskStatus(
     val isDeviceOwner: Boolean,
     val isAdminActive: Boolean,
@@ -23,7 +28,8 @@ data class KioskStatus(
     val isKioskPausedByAdmin: Boolean,
     val isAutoLaunchOnBoot: Boolean,
     val isUsingDefaultPassword: Boolean,
-    val adbSetDeviceOwnerCommand: String
+    val adbSetDeviceOwnerCommand: String,
+    val allowedKioskPackages: List<String> = emptyList()
 )
 
 enum class PowerLockResult {
@@ -50,6 +56,9 @@ class KioskManager(private val context: Context) {
         @Volatile
         private var allowSystemDialogUntilUptimeMs: Long = 0L
 
+        @Volatile
+        private var activeAllowedAppPackage: String? = null
+
         fun allowSystemDialogTemporarily(durationMs: Long = 15_000L) {
             allowSystemDialogUntilUptimeMs = SystemClock.uptimeMillis() + durationMs
         }
@@ -60,6 +69,14 @@ class KioskManager(private val context: Context) {
 
         fun isTemporarilyAllowingSystemDialog(): Boolean {
             return SystemClock.uptimeMillis() < allowSystemDialogUntilUptimeMs
+        }
+
+        fun clearActiveAllowedApp() {
+            activeAllowedAppPackage = null
+        }
+
+        fun isInAllowedKioskApp(): Boolean {
+            return activeAllowedAppPackage != null
         }
     }
 
@@ -119,8 +136,145 @@ class KioskManager(private val context: Context) {
             isAutoLaunchOnBoot = KioskPrefs.isAutoLaunchOnBootEnabled(appContext),
             isUsingDefaultPassword = KioskPrefs.isUsingDefaultPassword(appContext),
             adbSetDeviceOwnerCommand =
-                "adb shell dpm set-device-owner ${appContext.packageName}/${KioskDeviceAdminReceiver::class.java.name}"
+                "adb shell dpm set-device-owner ${appContext.packageName}/${KioskDeviceAdminReceiver::class.java.name}",
+            allowedKioskPackages = KioskPrefs.getAllowedKioskPackages(appContext)
         )
+    }
+
+    /**
+     * Returns all launchable installed apps on the device (excluding this Kiosk app itself),
+     * sorted alphabetically by app name so Admin can pick up to 3 allowed apps.
+     */
+    @Suppress("DEPRECATION")
+    fun getLaunchableInstalledApps(): List<KioskAppInfo> {
+        return try {
+            val pm = appContext.packageManager
+            val launcherIntent = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+            }
+            val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(
+                    launcherIntent,
+                    PackageManager.ResolveInfoFlags.of(0L)
+                )
+            } else {
+                pm.queryIntentActivities(launcherIntent, 0)
+            }
+
+            val seen = LinkedHashMap<String, KioskAppInfo>()
+            for (info in resolved) {
+                val pkg = info.activityInfo?.packageName ?: continue
+                if (pkg == appContext.packageName) continue
+                if (seen.containsKey(pkg)) continue
+                val label = try {
+                    info.loadLabel(pm)?.toString()?.trim().orEmpty().ifEmpty { pkg }
+                } catch (_: Exception) {
+                    pkg
+                }
+                seen[pkg] = KioskAppInfo(packageName = pkg, appName = label)
+            }
+            seen.values.sortedBy { it.appName.lowercase() }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /**
+     * Resolves display names for the currently whitelisted Kiosk apps (max 3).
+     */
+    @Suppress("DEPRECATION")
+    fun getAllowedKioskAppInfos(): List<KioskAppInfo> {
+        val pm = appContext.packageManager
+        return KioskPrefs.getAllowedKioskPackages(appContext).map { pkg ->
+            val label = try {
+                val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.getApplicationInfo(pkg, PackageManager.ApplicationInfoFlags.of(0L))
+                } else {
+                    pm.getApplicationInfo(pkg, 0)
+                }
+                pm.getApplicationLabel(appInfo)?.toString()?.trim().orEmpty().ifEmpty { pkg }
+            } catch (_: Exception) {
+                pkg
+            }
+            KioskAppInfo(packageName = pkg, appName = label)
+        }
+    }
+
+    fun addAllowedKioskApp(packageName: String): Boolean {
+        val added = KioskPrefs.addAllowedKioskPackage(appContext, packageName)
+        if (added) {
+            applyLockTaskWhitelistIfDeviceOwner()
+        }
+        return added
+    }
+
+    fun removeAllowedKioskApp(packageName: String): Boolean {
+        val removed = KioskPrefs.removeAllowedKioskPackage(appContext, packageName)
+        if (removed) {
+            if (activeAllowedAppPackage == packageName) {
+                clearActiveAllowedApp()
+            }
+            applyLockTaskWhitelistIfDeviceOwner()
+        }
+        return removed
+    }
+
+    private fun applyLockTaskWhitelistIfDeviceOwner() {
+        val policyManager = dpm ?: return
+        if (!isDeviceOwner()) return
+
+        val allowedPackages = KioskPrefs.getAllowedKioskPackages(appContext)
+        val lockTaskPackages = buildList {
+            add(appContext.packageName)
+            addAll(allowedPackages)
+        }.distinct().toTypedArray()
+
+        try {
+            policyManager.setLockTaskPackages(adminComponent, lockTaskPackages)
+        } catch (_: Exception) {
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                // When external whitelisted apps are configured, enable ONLY the Home button
+                // (which routes straight back to KioskHomeActivity) while still blocking Recents,
+                // Notifications, Settings, and all non-whitelisted apps.
+                val features = if (allowedPackages.isNotEmpty()) {
+                    DevicePolicyManager.LOCK_TASK_FEATURE_HOME
+                } else {
+                    DevicePolicyManager.LOCK_TASK_FEATURE_NONE
+                }
+                policyManager.setLockTaskFeatures(adminComponent, features)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
+     * Launches one of the Admin-whitelisted apps while keeping Kiosk lock active.
+     * Any package not in the 3-app whitelist is strictly rejected.
+     */
+    fun launchAllowedKioskApp(activity: Activity, packageName: String): Boolean {
+        val allowed = KioskPrefs.getAllowedKioskPackages(appContext)
+        if (packageName !in allowed) return false
+
+        val launchIntent = appContext.packageManager.getLaunchIntentForPackage(packageName)
+            ?: return false
+
+        if (isDeviceOwner() && !KioskPrefs.isKioskPausedByAdmin(appContext)) {
+            applyLockTaskWhitelistIfDeviceOwner()
+        }
+
+        activeAllowedAppPackage = packageName
+        mainHandler.removeCallbacksAndMessages(null)
+        return try {
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            activity.startActivity(launchIntent)
+            true
+        } catch (_: Exception) {
+            clearActiveAllowedApp()
+            false
+        }
     }
 
     /**
@@ -139,20 +293,7 @@ class KioskManager(private val context: Context) {
 
         val policyManager = dpm ?: return
         if (isDeviceOwner()) {
-            try {
-                policyManager.setLockTaskPackages(adminComponent, arrayOf(appContext.packageName))
-            } catch (_: Exception) {
-            }
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                try {
-                    policyManager.setLockTaskFeatures(
-                        adminComponent,
-                        DevicePolicyManager.LOCK_TASK_FEATURE_NONE
-                    )
-                } catch (_: Exception) {
-                }
-            }
+            applyLockTaskWhitelistIfDeviceOwner()
 
             try {
                 policyManager.setKeyguardDisabled(adminComponent, true)
@@ -195,11 +336,15 @@ class KioskManager(private val context: Context) {
     fun enforceKioskForegroundIfLocked(activity: Activity) {
         if (KioskPrefs.isKioskPausedByAdmin(appContext)) return
         if (isTemporarilyAllowingSystemDialog()) return
+        if (isInAllowedKioskApp()) return
         if (activity.isFinishing || activity.isDestroyed) return
 
         val taskId = activity.taskId
         val pullToFront = Runnable {
-            if (!KioskPrefs.isKioskPausedByAdmin(appContext) && !isTemporarilyAllowingSystemDialog()) {
+            if (!KioskPrefs.isKioskPausedByAdmin(appContext) &&
+                !isTemporarilyAllowingSystemDialog() &&
+                !isInAllowedKioskApp()
+            ) {
                 try {
                     activityManager?.moveTaskToFront(
                         taskId,

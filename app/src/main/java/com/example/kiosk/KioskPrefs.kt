@@ -9,8 +9,11 @@ object KioskPrefs {
     private const val KEY_ADMIN_PIN_HASH = "admin_pin_hash"
     private const val KEY_KIOSK_PAUSED = "kiosk_paused_by_admin"
     private const val KEY_AUTO_LAUNCH_ON_BOOT = "auto_launch_on_boot"
+    private const val KEY_ALLOWED_KIOSK_PACKAGES = "allowed_kiosk_packages"
     private const val DEFAULT_ADMIN_PIN = "123456"
     private const val SALT = "kid_english_kiosk_salt_v1"
+
+    const val MAX_ALLOWED_KIOSK_APPS = 3
 
     private fun prefs(context: Context): SharedPreferences {
         return context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -61,5 +64,46 @@ object KioskPrefs {
         prefs(context).edit()
             .putBoolean(KEY_AUTO_LAUNCH_ON_BOOT, enabled)
             .apply()
+    }
+
+    fun getAllowedKioskPackages(context: Context): List<String> {
+        val raw = prefs(context).getString(KEY_ALLOWED_KIOSK_PACKAGES, "").orEmpty()
+        if (raw.isBlank()) return emptyList()
+        val selfPkg = context.applicationContext.packageName
+        return raw.split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != selfPkg }
+            .distinct()
+            .take(MAX_ALLOWED_KIOSK_APPS)
+    }
+
+    fun setAllowedKioskPackages(context: Context, packages: List<String>) {
+        val selfPkg = context.applicationContext.packageName
+        val sanitized = packages
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != selfPkg }
+            .distinct()
+            .take(MAX_ALLOWED_KIOSK_APPS)
+        prefs(context).edit()
+            .putString(KEY_ALLOWED_KIOSK_PACKAGES, sanitized.joinToString(","))
+            .apply()
+    }
+
+    fun addAllowedKioskPackage(context: Context, packageName: String): Boolean {
+        val trimmed = packageName.trim()
+        val selfPkg = context.applicationContext.packageName
+        if (trimmed.isEmpty() || trimmed == selfPkg) return false
+        val current = getAllowedKioskPackages(context)
+        if (trimmed in current || current.size >= MAX_ALLOWED_KIOSK_APPS) return false
+        setAllowedKioskPackages(context, current + trimmed)
+        return true
+    }
+
+    fun removeAllowedKioskPackage(context: Context, packageName: String): Boolean {
+        val trimmed = packageName.trim()
+        val current = getAllowedKioskPackages(context)
+        if (trimmed !in current) return false
+        setAllowedKioskPackages(context, current.filterNot { it == trimmed })
+        return true
     }
 }

@@ -7,6 +7,14 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REORDER_TASKS" />
 
+    <!-- Allow Admin panel to list and launch up to 3 whitelisted apps in Kiosk Mode (Android 11+) -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <!-- Ensure Wi-Fi-only tablets and all screen sizes can install the app -->
     <uses-feature
         android:name="android.hardware.telephony"

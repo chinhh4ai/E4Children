@@ -81,6 +81,8 @@ import com.example.ui.theme.SunshineOrange
 fun LessonListScreen(
     uiState: KidVideoUiState,
     kioskStatus: com.example.kiosk.KioskStatus,
+    allowedKioskApps: List<com.example.kiosk.KioskAppInfo> = emptyList(),
+    onLaunchAllowedKioskApp: (String) -> Unit = {},
     onPowerOffAndLock: () -> Unit,
     onOpenAdminAuth: () -> Unit,
     onSelectLesson: (LessonWithUnlockStatus) -> Unit,
@@ -125,6 +127,11 @@ fun LessonListScreen(
                             kioskStatus = kioskStatus,
                             onPowerOffAndLock = onPowerOffAndLock,
                             onOpenAdminAuth = onOpenAdminAuth
+                        )
+
+                        AllowedKioskAppsStrip(
+                            allowedApps = allowedKioskApps,
+                            onLaunchApp = onLaunchAllowedKioskApp
                         )
 
                         uiState.petProfile?.let { pet ->
@@ -200,6 +207,16 @@ fun LessonListScreen(
                             onPowerOffAndLock = onPowerOffAndLock,
                             onOpenAdminAuth = onOpenAdminAuth
                         )
+                    }
+
+                    // 0b. Whitelisted Kiosk Apps Strip (max 3 apps configured by Admin)
+                    if (allowedKioskApps.isNotEmpty()) {
+                        item {
+                            AllowedKioskAppsStrip(
+                                allowedApps = allowedKioskApps,
+                                onLaunchApp = onLaunchAllowedKioskApp
+                            )
+                        }
                     }
 
                     // 1. Virtual Pet Habitat Card + Global Star Score

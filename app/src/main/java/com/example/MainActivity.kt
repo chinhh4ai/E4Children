@@ -106,6 +106,7 @@ fun KidEnglishVideoApp() {
 
     val kioskManager = remember(context) { KioskManager(context) }
     var kioskStatus by remember { mutableStateOf(kioskManager.getStatus()) }
+    var allowedKioskApps by remember { mutableStateOf(kioskManager.getAllowedKioskAppInfos()) }
     var isBlackScreenSleepActive by rememberSaveable { mutableStateOf(false) }
     var showAdminPasswordDialog by remember { mutableStateOf(false) }
     var showAdminControlPanel by remember { mutableStateOf(false) }
@@ -144,10 +145,12 @@ fun KidEnglishVideoApp() {
     DisposableEffect(lifecycleOwner, activity) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                KioskManager.clearActiveAllowedApp()
                 if (activity != null) {
                     kioskManager.applyKioskPoliciesIfPermitted(activity)
                 }
                 kioskStatus = kioskManager.getStatus()
+                allowedKioskApps = kioskManager.getAllowedKioskAppInfos()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -238,6 +241,12 @@ fun KidEnglishVideoApp() {
                     LessonListScreen(
                         uiState = uiState,
                         kioskStatus = kioskStatus,
+                        allowedKioskApps = allowedKioskApps,
+                        onLaunchAllowedKioskApp = { packageName ->
+                            if (activity != null) {
+                                kioskManager.launchAllowedKioskApp(activity, packageName)
+                            }
+                        },
                         onPowerOffAndLock = handlePowerOffAndLock,
                         onOpenAdminAuth = { showAdminPasswordDialog = true },
                         onSelectLesson = { viewModel.openLessonIfUnlocked(it) },
@@ -275,9 +284,28 @@ fun KidEnglishVideoApp() {
     if (showAdminControlPanel) {
         AdminControlPanelDialog(
             kioskStatus = kioskStatus,
+            allowedApps = allowedKioskApps,
+            installedAppsProvider = { kioskManager.getLaunchableInstalledApps() },
+            onAddAllowedApp = { packageName ->
+                val added = kioskManager.addAllowedKioskApp(packageName)
+                if (added) {
+                    allowedKioskApps = kioskManager.getAllowedKioskAppInfos()
+                    kioskStatus = kioskManager.getStatus()
+                }
+                added
+            },
+            onRemoveAllowedApp = { packageName ->
+                val removed = kioskManager.removeAllowedKioskApp(packageName)
+                if (removed) {
+                    allowedKioskApps = kioskManager.getAllowedKioskAppInfos()
+                    kioskStatus = kioskManager.getStatus()
+                }
+                removed
+            },
             onDismiss = {
                 showAdminControlPanel = false
                 kioskStatus = kioskManager.getStatus()
+                allowedKioskApps = kioskManager.getAllowedKioskAppInfos()
             },
             onExitToOtherApps = {
                 if (activity != null) {

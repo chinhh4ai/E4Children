@@ -21,23 +21,31 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Visibility
@@ -45,7 +53,9 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -83,6 +93,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.example.kiosk.KioskAppInfo
 import com.example.kiosk.KioskPrefs
 import com.example.kiosk.KioskStatus
 import com.example.ui.theme.BerryPink
@@ -331,6 +342,88 @@ fun KioskControlTopStrip(
 }
 
 @Composable
+fun AllowedKioskAppsStrip(
+    allowedApps: List<KioskAppInfo>,
+    onLaunchApp: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (allowedApps.isEmpty()) return
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = Color.White,
+        border = BorderStroke(1.5.dp, SkyBlue.copy(alpha = 0.45f)),
+        shadowElevation = 2.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("allowed_kiosk_apps_strip")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Apps,
+                    contentDescription = null,
+                    tint = SkyBlue,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "Ứng dụng được phép (${allowedApps.size}/${KioskPrefs.MAX_ALLOWED_KIOSK_APPS})",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = DeepNavyText
+                )
+            }
+
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(
+                    items = allowedApps,
+                    key = { it.packageName }
+                ) { app ->
+                    Button(
+                        onClick = { onLaunchApp(app.packageName) },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SkyBlueLight,
+                            contentColor = DeepNavyText
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("launch_allowed_app_${app.packageName}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Apps,
+                            contentDescription = null,
+                            tint = SkyBlue,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = app.appName,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun AdminPasswordDialog(
     onDismiss: () -> Unit,
     onAuthenticated: () -> Unit
@@ -440,6 +533,10 @@ fun AdminPasswordDialog(
 @Composable
 fun AdminControlPanelDialog(
     kioskStatus: KioskStatus,
+    allowedApps: List<KioskAppInfo>,
+    installedAppsProvider: () -> List<KioskAppInfo>,
+    onAddAllowedApp: (String) -> Boolean,
+    onRemoveAllowedApp: (String) -> Boolean,
     onDismiss: () -> Unit,
     onExitToOtherApps: () -> Unit,
     onResumeKioskMode: () -> Unit,
@@ -455,6 +552,7 @@ fun AdminControlPanelDialog(
 
     var showConfirmClearOwner by remember { mutableStateOf(false) }
     var showChangePasswordSection by remember { mutableStateOf(false) }
+    var showAppPickerDialog by remember { mutableStateOf(false) }
     var newPinInput by remember { mutableStateOf("") }
     var confirmPinInput by remember { mutableStateOf("") }
     var statusMessage by remember { mutableStateOf<String?>(null) }
@@ -817,6 +915,126 @@ fun AdminControlPanelDialog(
                         }
                     }
                 }
+
+                // 7. Whitelisted Apps in Kiosk Mode (max 3 apps allowed; all other apps blocked)
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFFF8FAFC),
+                    border = BorderStroke(1.dp, SkyBlue.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_allowed_apps_section")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Apps,
+                                contentDescription = null,
+                                tint = SkyBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Ứng dụng được phép khi khóa Kiosk (${allowedApps.size}/${KioskPrefs.MAX_ALLOWED_KIOSK_APPS})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = DeepNavyText
+                            )
+                        }
+
+                        Text(
+                            text = "Chỉ tối đa ${KioskPrefs.MAX_ALLOWED_KIOSK_APPS} ứng dụng dưới đây được phép truy cập khi bật khóa Kiosk. Tất cả ứng dụng khác hoàn toàn bị chặn.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MutedSlateText
+                        )
+
+                        if (allowedApps.isEmpty()) {
+                            Text(
+                                text = "Chưa thêm ứng dụng nào (hiện chỉ được dùng ứng dụng học tiếng Anh này).",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MutedSlateText
+                            )
+                        } else {
+                            allowedApps.forEachIndexed { index, app ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color.White,
+                                    border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "${index + 1}. ${app.appName}",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = DeepNavyText,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = app.packageName,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MutedSlateText,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                if (onRemoveAllowedApp(app.packageName)) {
+                                                    statusMessage = "Đã gỡ \"${app.appName}\" khỏi danh sách được phép."
+                                                }
+                                            },
+                                            modifier = Modifier.testTag("admin_remove_allowed_app_${app.packageName}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = "Gỡ ${app.appName}",
+                                                tint = MaterialTheme.colorScheme.error
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Button(
+                            onClick = { showAppPickerDialog = true },
+                            enabled = allowedApps.size < KioskPrefs.MAX_ALLOWED_KIOSK_APPS,
+                            colors = ButtonDefaults.buttonColors(containerColor = SkyBlue),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .testTag("admin_add_allowed_app_button")
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (allowedApps.size >= KioskPrefs.MAX_ALLOWED_KIOSK_APPS) {
+                                    "Đã đủ tối đa ${KioskPrefs.MAX_ALLOWED_KIOSK_APPS}/${KioskPrefs.MAX_ALLOWED_KIOSK_APPS} ứng dụng"
+                                } else {
+                                    "Thêm ứng dụng được phép (${allowedApps.size}/${KioskPrefs.MAX_ALLOWED_KIOSK_APPS})"
+                                }
+                            )
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
@@ -825,6 +1043,162 @@ fun AdminControlPanelDialog(
                 modifier = Modifier.minimumInteractiveComponentSize()
             ) {
                 Text("Đóng")
+            }
+        }
+    )
+
+    if (showAppPickerDialog) {
+        AllowedKioskAppPickerDialog(
+            installedApps = remember(showAppPickerDialog) { installedAppsProvider() },
+            alreadyAllowedPackages = allowedApps.map { it.packageName }.toSet(),
+            remainingSlots = (KioskPrefs.MAX_ALLOWED_KIOSK_APPS - allowedApps.size).coerceAtLeast(0),
+            onDismiss = { showAppPickerDialog = false },
+            onSelectApp = { app ->
+                val added = onAddAllowedApp(app.packageName)
+                if (added) {
+                    statusMessage = "✅ Đã thêm \"${app.appName}\" vào danh sách được phép khi khóa Kiosk!"
+                    if (allowedApps.size + 1 >= KioskPrefs.MAX_ALLOWED_KIOSK_APPS) {
+                        showAppPickerDialog = false
+                    }
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun AllowedKioskAppPickerDialog(
+    installedApps: List<KioskAppInfo>,
+    alreadyAllowedPackages: Set<String>,
+    remainingSlots: Int,
+    onDismiss: () -> Unit,
+    onSelectApp: (KioskAppInfo) -> Unit
+) {
+    var searchQuery by remember { mutableStateOf("") }
+
+    val filteredApps = remember(installedApps, alreadyAllowedPackages, searchQuery) {
+        val query = searchQuery.trim().lowercase()
+        installedApps.filter { app ->
+            app.packageName !in alreadyAllowedPackages &&
+                (query.isEmpty() ||
+                    app.appName.lowercase().contains(query) ||
+                    app.packageName.lowercase().contains(query))
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Default.Apps,
+                contentDescription = null,
+                tint = SkyBlue,
+                modifier = Modifier.size(32.dp)
+            )
+        },
+        title = {
+            Text(
+                text = "Chọn Ứng Dụng Được Phép",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = DeepNavyText
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Còn có thể thêm tối đa $remainingSlots ứng dụng (tổng tối đa ${KioskPrefs.MAX_ALLOWED_KIOSK_APPS}).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MutedSlateText
+                )
+
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    label = { Text("Tìm tên ứng dụng...") },
+                    leadingIcon = {
+                        Icon(Icons.Default.Search, contentDescription = null)
+                    },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("allowed_app_search_input")
+                )
+
+                if (filteredApps.isEmpty()) {
+                    Text(
+                        text = "Không tìm thấy ứng dụng phù hợp trên thiết bị.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MutedSlateText,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(
+                            items = filteredApps,
+                            key = { it.packageName }
+                        ) { app ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xFFF8FAFC),
+                                border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = app.appName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = DeepNavyText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = app.packageName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MutedSlateText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Button(
+                                        onClick = { onSelectApp(app) },
+                                        enabled = remainingSlots > 0,
+                                        colors = ButtonDefaults.buttonColors(containerColor = GrassGreen),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text("Thêm", fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
+                Text("Xong")
             }
         }
     )
